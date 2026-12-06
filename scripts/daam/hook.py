@@ -1,23 +1,20 @@
 from __future__ import annotations
-from typing import List, Generic, TypeVar, Callable, Union, Any
+
 import functools
 import itertools
-from ldm.modules.attention import SpatialTransformer
+from typing import Generic, TypeVar
 
-from ldm.modules.diffusionmodules.openaimodel import UNetModel
-from ldm.modules.attention import CrossAttention
-import torch.nn as nn
+from backend.nn.unet import CrossAttention, IntegratedUNet2DConditionModel
 
-
-__all__ = ['ObjectHooker', 'ModuleLocator', 'AggregateHooker', 'UNetCrossAttentionLocator']
+__all__ = ['AggregateHooker', 'ModuleLocator', 'ObjectHooker', 'UNetCrossAttentionLocator']
 
 
 ModuleType = TypeVar('ModuleType')
-ModuleListType = TypeVar('ModuleListType', bound=List)
+ModuleListType = TypeVar('ModuleListType', bound=list)
 
 
 class ModuleLocator(Generic[ModuleType]):
-    def locate(self, model: nn.Module) -> List[ModuleType]:
+    def locate(self, model: IntegratedUNet2DConditionModel, layer_idx: int|None) -> list[ModuleType]:
         raise NotImplementedError
 
 
@@ -85,7 +82,7 @@ class AggregateHooker(ObjectHooker[ModuleListType]):
 
 
 class UNetCrossAttentionLocator(ModuleLocator[CrossAttention]):
-    def locate(self, model: UNetModel, layer_idx: int) -> List[CrossAttention]:
+    def locate(self, model: IntegratedUNet2DConditionModel, layer_idx: int | None) -> list[CrossAttention]:
         """
         Locate all cross-attention modules in a UNetModel.
 
@@ -96,7 +93,7 @@ class UNetCrossAttentionLocator(ModuleLocator[CrossAttention]):
             `List[CrossAttention]`: The list of cross-attention modules.
         """
         blocks = []
-        
+
         for i, unet_block in enumerate(itertools.chain(model.input_blocks, [model.middle_block], model.output_blocks)):
             # if 'CrossAttn' in unet_block.__class__.__name__:
             if not layer_idx or i == layer_idx:
@@ -105,6 +102,6 @@ class UNetCrossAttentionLocator(ModuleLocator[CrossAttention]):
                         spatial_transformer = module
                         for basic_transformer_block in spatial_transformer.transformer_blocks:
                             blocks.append(basic_transformer_block.attn2)
-                            
+
 
         return blocks

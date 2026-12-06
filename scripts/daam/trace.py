@@ -1,28 +1,27 @@
 from __future__ import annotations
+
+import math
 from collections import defaultdict
 from copy import deepcopy
 from pathlib import Path
-from typing import List, Type, Any, Literal, Dict
-import math
-from modules.devices import device
-
-from ldm.models.diffusion.ddpm import DiffusionWrapper, LatentDiffusion
-from ldm.modules.diffusionmodules.openaimodel import UNetModel
-from ldm.modules.attention import CrossAttention, default, exists
 
 import numba
 import numpy as np
 import torch
 import torch.nn.functional as F
-from torch import nn, einsum
 from einops import rearrange, repeat
+from ldm.models.diffusion.ddpm import LatentDiffusion
+from ldm.modules.attention import CrossAttention, default, exists
+from ldm.modules.diffusionmodules.openaimodel import UNetModel
+from torch import einsum
+
+from modules.devices import device
 
 from .experiment import COCO80_LABELS
-from .hook import ObjectHooker, AggregateHooker, UNetCrossAttentionLocator
-from .utils import compute_token_merge_indices, PromptAnalyzer
+from .hook import AggregateHooker, ObjectHooker, UNetCrossAttentionLocator
+from .utils import PromptAnalyzer
 
-
-__all__ = ['trace', 'DiffusionHeatMapHooker', 'HeatMap', 'MmDetectHeatMap']
+__all__ = ['DiffusionHeatMapHooker', 'HeatMap', 'MmDetectHeatMap', 'trace']
 
 
 class UNetForwardHooker(ObjectHooker[UNetModel]):
@@ -56,7 +55,7 @@ class HeatMap:
         # print("merge_idxs", merge_idxs)
         if len(merge_idxs) == 0:
             return None
-        
+
         return self.heat_maps[merge_idxs].mean(0)
 
 
@@ -74,7 +73,7 @@ class MmDetectHeatMap:
                 bboxes[idx, :4] = np.array([x[0], y[0], x[-1] + 1, y[-1] + 1], dtype=np.float32)
 
         pred_file = Path(pred_file)
-        self.word_masks: Dict[str, torch.Tensor] = defaultdict(lambda: 0)
+        self.word_masks: dict[str, torch.Tensor] = defaultdict(lambda: 0)
         bbox_result, masks = torch.load(pred_file)
         labels = [np.full(bbox.shape[0], i, dtype=np.int32) for i, bbox in enumerate(bbox_result)]
         labels = np.concatenate(labels)
@@ -102,20 +101,20 @@ class DiffusionHeatMapHooker(AggregateHooker):
         modules = [UNetCrossAttentionHooker(x, heigth, width, heat_maps, context_size=context_size, weighted=weighted, head_idx=head_idx) for x in UNetCrossAttentionLocator().locate(model.model.diffusion_model, layer_idx)]
         self.forward_hook = UNetForwardHooker(model.model.diffusion_model, heat_maps)
         modules.append(self.forward_hook)
-        
+
         self.height = heigth
         self.width = width
         self.model = model
         self.last_prompt = ''
-        
+
         super().__init__(modules)
 
-        
+
 
     @property
     def all_heat_maps(self):
         return self.forward_hook.all_heat_maps
-    
+
     def reset(self):
         map(lambda module: module.reset(), self.module)
         return self.forward_hook.all_heat_maps.clear()
@@ -139,7 +138,7 @@ class DiffusionHeatMapHooker(AggregateHooker):
         """
         if len(self.forward_hook.all_heat_maps) == 0:
             return None
-        
+
         if time_weights is None:
             time_weights = [1.0] * len(self.forward_hook.all_heat_maps)
 
@@ -152,7 +151,7 @@ class DiffusionHeatMapHooker(AggregateHooker):
         else:
             heat_maps = all_heat_maps[-last_n:] if last_n is not None else all_heat_maps
             heat_maps = heat_maps[:first_n] if first_n is not None else heat_maps
-            
+
 
         if factors is None:
             factors = {1, 2, 4, 8, 16, 32}
@@ -160,14 +159,14 @@ class DiffusionHeatMapHooker(AggregateHooker):
             factors = set(factors)
 
         all_merges = []
-        
+
         for batch_to_heat_maps in heat_maps:
-            
+
             if not (batch_index in batch_to_heat_maps):
-                continue    
-            
+                continue
+
             merge_list = []
-                 
+
             factors_to_heat_maps = batch_to_heat_maps[batch_index]
 
             for k, heat_map in factors_to_heat_maps.items():
@@ -195,11 +194,11 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
         self.img_height = img_height
         self.img_width =  img_width
         self.calledCount = 0
-        
+
     def reset(self):
         self.heat_maps.clear()
         self.calledCount = 0
-        
+
     @torch.no_grad()
     def _up_sample_attn(self, x, value, factor, method='bicubic'):
         # type: (torch.Tensor, torch.Tensor, int, Literal['bicubic', 'conv']) -> torch.Tensor
@@ -218,16 +217,16 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
         """
         weight = torch.full((factor, factor), 1 / factor ** 2, device=x.device)
         weight = weight.view(1, 1, factor, factor)
-        
+
         h = int(math.sqrt ( (self.img_height * x.size(1)) / self.img_width))
         w = int(self.img_width * h / self.img_height)
-        
+
         h_fix = w_fix = 64
         if h >= w:
             w_fix = int((w * h_fix) / h)
         else:
             h_fix = int((h * w_fix) / w)
-                
+
         maps = []
         x = x.permute(2, 0, 1)
         value = value.permute(1, 0, 2)
@@ -247,20 +246,20 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
             weights = value.norm(p=1, dim=-1, keepdim=True).unsqueeze(-1)
 
         maps = torch.stack(maps, 0)  # shape: (tokens, heads, height, width)
-        
+
         if self.head_idx:
             maps = maps[:, self.head_idx:self.head_idx+1, :, :]
 
         return (weights * maps).sum(1, keepdim=True).cpu()
-    
+
     def _forward(hk_self, self, x, context=None, mask=None, additional_tokens=None):
-        
+
         if additional_tokens is not None:
             # get the number of masked tokens at the beginning of the output sequence
             n_tokens_to_mask = additional_tokens.shape[1]
             # add additional token
             x = torch.cat([additional_tokens, x], dim=1)
-        
+
         hk_self.calledCount += 1
         batch_size, sequence_length, _ = x.shape
         h = self.heads
@@ -269,7 +268,7 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
         context = default(context, x)
         k = self.to_k(context)
         v = self.to_v(context)
-        
+
         dim = q.shape[-1]
 
         q, k, v = map(lambda t: rearrange(t, 'b n (h d) -> (b h) n d', h=h), (q, k, v))
@@ -281,15 +280,15 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
             max_neg_value = -torch.finfo(sim.dtype).max
             mask = repeat(mask, 'b j -> (b h) () j', h=h)
             sim.masked_fill_(~mask, max_neg_value)
-        
+
         out = hk_self._hooked_attention(self, q, k, v, batch_size, sequence_length, dim)
-        
+
         if additional_tokens is not None:
             # remove additional token
             out = out[:, n_tokens_to_mask:]
-        
+
         return self.to_out(out)
-    
+
     ### forward implemetation of diffuser CrossAttention
     # def forward(self, hidden_states, context=None, mask=None):
     #     batch_size, sequence_length, _ = hidden_states.shape
@@ -342,14 +341,14 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
             (batch_size_attention, sequence_length, dim // self.heads), device=query.device, dtype=query.dtype
         )
         slice_size = hidden_states.shape[0] // batch_size # self._slice_size if self._slice_size is not None else hidden_states.shape[0]
-        
+
         def calc_factor_base(w, h):
             z = max(w/64, h/64)
             factor_b = min(w, h) * z
             return factor_b
-        
+
         factor_base = calc_factor_base(hk_self.img_width, hk_self.img_height)
-                
+
         for batch_index in range(hidden_states.shape[0] // slice_size):
             start_idx = batch_index * slice_size
             end_idx = (batch_index + 1) * slice_size
@@ -358,9 +357,9 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
             )
             factor = int(math.sqrt(factor_base // attn_slice.shape[1]))
             attn_slice = attn_slice.softmax(-1)
-            hid_states = torch.einsum("b i j, b j d -> b i d", attn_slice, value[start_idx:end_idx])            
-                
-            if use_context and  hk_self.calledCount % 2 == 1 and attn_slice.shape[-1] == hk_self.context_size:    
+            hid_states = torch.einsum("b i j, b j d -> b i d", attn_slice, value[start_idx:end_idx])
+
+            if use_context and  hk_self.calledCount % 2 == 1 and attn_slice.shape[-1] == hk_self.context_size:
                 if factor >= 1:
                     factor //= 1
                     maps = hk_self._up_sample_attn(attn_slice, value, factor)
@@ -371,7 +370,7 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
         # reshape hidden_states
         hidden_states = hk_self.reshape_batch_dim_to_heads(self, hidden_states)
         return hidden_states
-    
+
     def reshape_batch_dim_to_heads(hk_self, self, tensor):
         batch_size, seq_len, dim = tensor.shape
         head_size = self.heads
@@ -387,4 +386,4 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
         return len(next(iter(self.heat_maps.values())))
 
 
-trace: Type[DiffusionHeatMapHooker] = DiffusionHeatMapHooker
+trace: type[DiffusionHeatMapHooker] = DiffusionHeatMapHooker

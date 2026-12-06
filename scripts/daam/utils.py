@@ -1,30 +1,33 @@
 from __future__ import annotations
-from itertools import chain
-from functools import lru_cache
-from pathlib import Path
+
 import random
 import re
-from typing import Union
+from functools import lru_cache
+from itertools import chain
 
-from PIL import Image, ImageFont, ImageDraw
-# from fonts.ttf import Roboto
-from modules.paths_internal import roboto_ttf_file
 import matplotlib.pyplot as plt
-from matplotlib import cm
 import numpy as np
+import open_clip.tokenizer
+
 # import spacy
 import torch
 import torch.nn.functional as F
-from modules.devices import dtype
-
 from ldm.modules.encoders.modules import FrozenCLIPEmbedder, FrozenOpenCLIPEmbedder
-import open_clip.tokenizer
-from modules.sd_hijack_clip import FrozenCLIPEmbedderWithCustomWordsBase, FrozenCLIPEmbedderWithCustomWords
+from matplotlib import cm
+from modules.sd_hijack_clip import (
+    FrozenCLIPEmbedderWithCustomWordsBase,
+)
 from modules.sd_hijack_open_clip import FrozenOpenCLIPEmbedderWithCustomWords
-from modules.shared import opts
+from PIL import Image, ImageDraw, ImageFont
 from sgm.modules import GeneralConditioner
 
-__all__ = ['expand_image', 'set_seed', 'escape_prompt', 'calc_context_size', 'compute_token_merge_indices', 'compute_token_merge_indices_with_tokenizer', 'image_overlay_heat_map', 'plot_overlay_heat_map', 'plot_mask_heat_map', 'PromptAnalyzer']
+from modules.devices import dtype
+
+# from fonts.ttf import Roboto
+from modules.paths_internal import roboto_ttf_file
+from modules.shared import opts
+
+__all__ = ['PromptAnalyzer', 'calc_context_size', 'compute_token_merge_indices', 'compute_token_merge_indices_with_tokenizer', 'escape_prompt', 'expand_image', 'image_overlay_heat_map', 'plot_mask_heat_map', 'plot_overlay_heat_map', 'set_seed']
 
 def expand_image(im: torch.Tensor, h = 512, w = 512,  absolute: bool = False, threshold: float = None) -> torch.Tensor:
 
@@ -135,7 +138,7 @@ def set_seed(seed: int) -> torch.Generator:
     return gen
 
 def calc_context_size(token_length : int):
-    len_check = 0 if (token_length - 1) < 0 else token_length - 1
+    len_check = max(token_length - 1, 0)
     return ((int)(len_check // 75) + 1) * 77
 
 def escape_prompt(prompt):
@@ -264,7 +267,7 @@ def cached_nlp(prompt: str, type='en_core_web_md'):
     return nlp(prompt)
 
 class PromptAnalyzer:
-    def __init__(self, clip : Union[FrozenCLIPEmbedderWithCustomWordsBase, GeneralConditioner], text : str):
+    def __init__(self, clip : FrozenCLIPEmbedderWithCustomWordsBase | GeneralConditioner, text : str):
         use_old = opts.use_old_emphasis_implementation
         assert not use_old, "use_old_emphasis_implementation is not supported"
 

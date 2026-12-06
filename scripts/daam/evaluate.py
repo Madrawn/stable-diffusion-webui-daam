@@ -1,15 +1,14 @@
 from __future__ import annotations
-from collections import defaultdict
-from typing import List
 
-from scipy.optimize import linear_sum_assignment
-import PIL.Image as Image
+from collections import defaultdict
+
 import numpy as np
 import torch
 import torch.nn.functional as F
+from PIL import Image
+from scipy.optimize import linear_sum_assignment
 
-
-__all__ = ['compute_iou', 'MeanEvaluator']
+__all__ = ['MeanEvaluator', 'compute_iou']
 
 
 def compute_iou(a: torch.Tensor, b: torch.Tensor) -> float:
@@ -38,7 +37,7 @@ class UnsupervisedEvaluator:
         self.ious = defaultdict(list)
         self.num_samples = 0
 
-    def log_iou(self, preds: torch.Tensor | List[torch.Tensor], truth: torch.Tensor, gt_idx: int = 0, pred_idx: int = 0):
+    def log_iou(self, preds: torch.Tensor | list[torch.Tensor], truth: torch.Tensor, gt_idx: int = 0, pred_idx: int = 0):
         if not isinstance(preds, list):
             preds = [preds]
 
@@ -71,11 +70,11 @@ class UnsupervisedEvaluator:
 
 class MeanEvaluator:
     def __init__(self, name: str = 'MeanEvaluator'):
-        self.ious: List[float] = []
-        self.intensities: List[float] = []
+        self.ious: list[float] = []
+        self.intensities: list[float] = []
         self.name = name
 
-    def log_iou(self, preds: torch.Tensor | List[torch.Tensor], truth: torch.Tensor):
+    def log_iou(self, preds: torch.Tensor | list[torch.Tensor], truth: torch.Tensor):
         if not isinstance(preds, list):
             preds = [preds]
 

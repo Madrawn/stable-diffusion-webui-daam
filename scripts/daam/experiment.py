@@ -1,21 +1,22 @@
 from __future__ import annotations
-from pathlib import Path
-from typing import List, Optional, Dict, Any
-from dataclasses import dataclass
-import json
 
-from transformers import PreTrainedTokenizer, AutoTokenizer
-import PIL.Image
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
 import numpy as np
+import PIL.Image
 import torch
+from transformers import AutoTokenizer, PreTrainedTokenizer
 
 from .evaluate import load_mask
-from .utils import plot_overlay_heat_map, expand_image
+from .utils import expand_image, plot_overlay_heat_map
 
-__all__ = ['GenerationExperiment', 'COCO80_LABELS', 'COCOSTUFF27_LABELS', 'COCO80_INDICES', 'build_word_list_coco80']
+__all__ = ['COCO80_INDICES', 'COCO80_LABELS', 'COCOSTUFF27_LABELS', 'GenerationExperiment', 'build_word_list_coco80']
 
 
-COCO80_LABELS: List[str] = [
+COCO80_LABELS: list[str] = [
     'person', 'bicycle', 'car', 'motorcycle', 'airplane', 'bus', 'train', 'truck', 'boat', 'traffic light',
     'fire hydrant', 'stop sign', 'parking meter', 'bench', 'bird', 'cat', 'dog', 'horse', 'sheep', 'cow',
     'elephant', 'bear', 'zebra', 'giraffe', 'backpack', 'umbrella', 'handbag', 'tie', 'suitcase', 'frisbee',
@@ -27,11 +28,11 @@ COCO80_LABELS: List[str] = [
     'hair drier', 'toothbrush'
 ]
 
-COCO80_INDICES: Dict[str, int] = {x: i for i, x in enumerate(COCO80_LABELS)}
+COCO80_INDICES: dict[str, int] = {x: i for i, x in enumerate(COCO80_LABELS)}
 
-UNUSED_LABELS: List[str] = [f'__unused_{i}__' for i in range(1, 200)]
+UNUSED_LABELS: list[str] = [f'__unused_{i}__' for i in range(1, 200)]
 
-COCOSTUFF27_LABELS: List[str] = [
+COCOSTUFF27_LABELS: list[str] = [
     'electronic', 'appliance', 'food', 'furniture', 'indoor', 'kitchen', 'accessory', 'animal', 'outdoor', 'person',
     'sports', 'vehicle', 'ceiling', 'floor', 'food', 'furniture', 'rawmaterial', 'textile', 'wall', 'window',
     'building', 'ground', 'plant', 'sky', 'solid', 'structural', 'water'
@@ -79,14 +80,14 @@ COCO80_TO_27 = {
 }
 
 
-def build_word_list_coco80() -> Dict[str, List[str]]:
+def build_word_list_coco80() -> dict[str, list[str]]:
     words_map = COCO80_ONTOLOGY.copy()
     words_map = {k: v for k, v in words_map.items() if not any(item in COCO80_ONTOLOGY for item in v)}
 
     return words_map
 
 
-def _add_mask(masks: Dict[str, torch.Tensor], word: str, mask: torch.Tensor, simplify80: bool = False) -> Dict[str, torch.Tensor]:
+def _add_mask(masks: dict[str, torch.Tensor], word: str, mask: torch.Tensor, simplify80: bool = False) -> dict[str, torch.Tensor]:
     if simplify80:
         word = COCO80_TO_27.get(word, word)
 
@@ -108,11 +109,11 @@ class GenerationExperiment:
     seed: int
     prompt: str
 
-    path: Optional[Path] = None
-    truth_masks: Optional[Dict[str, torch.Tensor]] = None
-    prediction_masks: Optional[Dict[str, torch.Tensor]] = None
-    annotations: Optional[Dict[str, Any]] = None
-    subtype: Optional[str] = '.'
+    path: Path | None = None
+    truth_masks: dict[str, torch.Tensor] | None = None
+    prediction_masks: dict[str, torch.Tensor] | None = None
+    annotations: dict[str, Any] | None = None
+    subtype: str | None = '.'
 
     def nsfw(self) -> bool:
         return np.sum(np.array(self.image)) == 0
@@ -121,11 +122,11 @@ class GenerationExperiment:
         from .trace import HeatMap
         return HeatMap(tokenizer, self.prompt, self.global_heat_map)
 
-    def save(self, path: str = None):
-        if path is None:
+    def save(self, path_str: str = None):
+        if path_str is None:
             path = self.path
         else:
-            path = Path(path) / self.id
+            path = Path(path_str) / self.id
 
         (path / self.subtype).mkdir(parents=True, exist_ok=True)
         torch.save(self, path / self.subtype / 'generation.pt')
@@ -152,7 +153,7 @@ class GenerationExperiment:
             with (path / 'annotations.json').open('w') as f:
                 json.dump(self.annotations, f)
 
-    def _load_truth_masks(self, simplify80: bool = False) -> Dict[str, torch.Tensor]:
+    def _load_truth_masks(self, simplify80: bool = False) -> dict[str, torch.Tensor]:
         masks = {}
 
         for mask_path in self.path.glob('*.gt.png'):
@@ -208,7 +209,7 @@ class GenerationExperiment:
 
         return path
 
-    def save_all_heat_maps(self, tokenizer: PreTrainedTokenizer, crop: int = None) -> Dict[str, Path]:
+    def save_all_heat_maps(self, tokenizer: PreTrainedTokenizer, crop: int = None) -> dict[str, Path]:
         path_map = {}
 
         for word in self.prompt.split(' '):
@@ -256,7 +257,7 @@ class GenerationExperiment:
 
         return json.load((self.path / 'annotations.json').open())
 
-    def annotate(self, key: str, value: Any) -> 'GenerationExperiment':
+    def annotate(self, key: str, value: Any) -> GenerationExperiment:
         if self.annotations is None:
             self.annotations = {}
 
