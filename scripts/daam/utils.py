@@ -7,27 +7,19 @@ from itertools import chain
 
 import matplotlib.pyplot as plt
 import numpy as np
-import open_clip.tokenizer
 
 # import spacy
 import torch
 import torch.nn.functional as F
-from ldm.modules.encoders.modules import FrozenCLIPEmbedder, FrozenOpenCLIPEmbedder
 from matplotlib import cm
-from modules.sd_hijack_clip import (
-    FrozenCLIPEmbedderWithCustomWordsBase,
-)
-from modules.sd_hijack_open_clip import FrozenOpenCLIPEmbedderWithCustomWords
 from PIL import Image, ImageDraw, ImageFont
-from sgm.modules import GeneralConditioner
 
 from modules.devices import dtype
 
 # from fonts.ttf import Roboto
 from modules.paths_internal import roboto_ttf_file
-from modules.shared import opts
 
-__all__ = ['PromptAnalyzer', 'calc_context_size', 'compute_token_merge_indices', 'compute_token_merge_indices_with_tokenizer', 'escape_prompt', 'expand_image', 'image_overlay_heat_map', 'plot_mask_heat_map', 'plot_overlay_heat_map', 'set_seed']
+__all__ = ['PromptAnalyzer', 'calc_context_size', 'compute_token_merge_indices_with_tokenizer', 'escape_prompt', 'expand_image', 'image_overlay_heat_map', 'plot_mask_heat_map', 'plot_overlay_heat_map', 'set_seed']
 
 def expand_image(im: torch.Tensor, h = 512, w = 512,  absolute: bool = False, threshold: float = None) -> torch.Tensor:
 
@@ -154,57 +146,6 @@ def escape_prompt(prompt):
         return prompt_new
 
 
-def compute_token_merge_indices(model, prompt: str, word: str, word_idx: int = None):
-
-    clip = None
-    tokenize = None
-    if type(model.cond_stage_model.wrapped) == FrozenCLIPEmbedder:
-        clip : FrozenCLIPEmbedder = model.cond_stage_model.wrapped
-        tokenize = clip.tokenizer.tokenize
-    elif type(model.cond_stage_model.wrapped) == FrozenOpenCLIPEmbedder:
-        clip : FrozenOpenCLIPEmbedder = model.cond_stage_model.wrapped
-        tokenize = open_clip.tokenizer._tokenizer.encode
-    else:
-        assert False
-
-    escaped_prompt = escape_prompt(prompt)
-    # escaped_prompt = re.sub(r"[_-]", " ", escaped_prompt)
-    tokens : list = tokenize(escaped_prompt)
-    word = word.lower()
-    merge_idxs = []
-
-    needles = tokenize(word)
-
-    if len(needles) == 0:
-        return []
-
-    for i, token in enumerate(tokens):
-        if needles[0] == token and len(needles) > 1:
-            next = i + 1
-            success = True
-            for needle in needles[1:]:
-                if next >= len(tokens) or needle != tokens[next]:
-                    success = False
-                    break
-                next += 1
-
-            # append consecutive indexes if all pass
-            if success:
-                merge_idxs.extend(list(range(i, next)))
-
-        elif needles[0] == token:
-            merge_idxs.append(i)
-
-    idxs = []
-    for x in merge_idxs:
-        seq = (int)(x / 75)
-        if seq == 0:
-            idxs.append(x + 1) # padding
-        else:
-            idxs.append(x + 1 + seq*2) # If tokens exceed 75, they are split.
-
-    return idxs
-
 def compute_token_merge_indices_with_tokenizer(tokenizer, prompt: str, word: str, word_idx: int = None, limit : int = -1):
 
     escaped_prompt = escape_prompt(prompt)
@@ -267,15 +208,8 @@ def cached_nlp(prompt: str, type='en_core_web_md'):
     return nlp(prompt)
 
 class PromptAnalyzer:
-    def __init__(self, clip : FrozenCLIPEmbedderWithCustomWordsBase | GeneralConditioner, text : str):
-        use_old = opts.use_old_emphasis_implementation
-        assert not use_old, "use_old_emphasis_implementation is not supported"
-
+    def __init__(self, clip, text : str):
         self.clip = clip
-        # self.id_start = clip.id_start
-        # self.id_end = clip.id_end
-        self.is_open_clip = True if type(clip) == FrozenOpenCLIPEmbedderWithCustomWords else False
-        self.is_sdxl = True if type(clip) == GeneralConditioner else False
         self.used_custom_terms = []
         self.hijack_comments = []
 
@@ -284,6 +218,7 @@ class PromptAnalyzer:
         self.token_count = token_count
         self.fixes = list(chain.from_iterable(chunk.fixes for chunk in chunks))
         self.context_size = calc_context_size(token_count)
+        self.used_custom_terms = [(fix.embedding.name, fix.embedding) for chunk in chunks for fix in chunk.fixes]
 
         tokens = list(chain.from_iterable(chunk.tokens for chunk in chunks))
         multipliers = list(chain.from_iterable(chunk.multipliers for chunk in chunks))
@@ -292,9 +227,6 @@ class PromptAnalyzer:
 
         self.tokens = tokens # []
         self.multipliers = multipliers # []
-        # for i in range(self.context_size // 77):
-        #     self.tokens.extend([self.id_start] + tokens[i*75:i*75+75] + [self.id_end])
-        #     self.multipliers.extend([1.0] + multipliers[i*75:i*75+75]+ [1.0])
 
     def create(self, text : str):
         return PromptAnalyzer(self.clip, text)
@@ -304,7 +236,12 @@ class PromptAnalyzer:
         return chunks, token_count
 
     def process_text(self, texts):
-        batch_multipliers, remade_batch_tokens, used_custom_terms, hijack_comments, hijack_fixes, token_count = self.clip.process_text(texts)
+        batch_chunks, token_count = self.clip.process_texts(texts)
+        batch_multipliers = [list(chain.from_iterable(chunk.multipliers for chunk in chunks)) for chunks in batch_chunks]
+        remade_batch_tokens = [list(chain.from_iterable(chunk.tokens for chunk in chunks)) for chunks in batch_chunks]
+        used_custom_terms = [(fix.embedding.name, fix.embedding) for chunks in batch_chunks for chunk in chunks for fix in chunk.fixes]
+        hijack_comments = []
+        hijack_fixes = [fix for chunks in batch_chunks for chunk in chunks for fix in chunk.fixes]
         print(batch_multipliers, remade_batch_tokens, used_custom_terms, hijack_comments, hijack_fixes, token_count)
         return batch_multipliers, remade_batch_tokens, used_custom_terms, hijack_comments, hijack_fixes, token_count
 

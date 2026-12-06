@@ -4,20 +4,14 @@ import os
 import re
 
 import gradio as gr
-import open_clip.tokenizer
-import sgm
 import torch
-from ldm.modules.encoders.modules import FrozenCLIPEmbedder, FrozenOpenCLIPEmbedder
 from PIL import Image
 from scripts.daam import trace, utils
-from sgm.modules import GeneralConditioner
 
 from modules import (
     images,
     script_callbacks,
     scripts,
-    sd_hijack_clip,
-    sd_hijack_open_clip,
     shared,
 )
 from modules.processing import StableDiffusionProcessing, fix_seed
@@ -124,38 +118,18 @@ class Script(scripts.Script):
 
         styled_prompt = prompts[0]
 
-        embedder = None
-        if type(p.sd_model.cond_stage_model) == sd_hijack_clip.FrozenCLIPEmbedderWithCustomWords or \
-            type(p.sd_model.cond_stage_model) == sd_hijack_open_clip.FrozenOpenCLIPEmbedderWithCustomWords:
-            embedder = p.sd_model.cond_stage_model
-        elif type(p.sd_model.cond_stage_model) == GeneralConditioner:
-            conditioner = p.sd_model.cond_stage_model
-            print(conditioner.embedders)
-            embedder = conditioner.embedders[0]
+        if p.sd_model.is_sd1:
+            engine = p.sd_model.text_processing_engine
+        elif p.sd_model.is_sdxl:
+            engine = p.sd_model.text_processing_engine_l
         else:
-            assert False, f"Embedder '{type(p.sd_model.cond_stage_model)}' is not supported."
+            raise ValueError(f"DAAM is not supported for model '{type(p.sd_model).__name__}'.")
 
-        clip = None
-        tokenize = None
-        clip_type = type(embedder.wrapped)
-        if clip_type == FrozenCLIPEmbedder:
-            clip : FrozenCLIPEmbedder = embedder.wrapped
-            tokenize = clip.tokenizer.tokenize
-        elif clip_type == FrozenOpenCLIPEmbedder:
-            clip : FrozenOpenCLIPEmbedder = embedder.wrapped
-            tokenize = open_clip.tokenizer._tokenizer.encode
-        elif clip_type == sgm.modules.encoders.modules.FrozenCLIPEmbedder:
-            clip : sgm.modules.encoders.modules.FrozenCLIPEmbedder = embedder.wrapped
-            tokenize = clip.tokenizer.tokenize
-        else:
-            assert False, f"CLIP '{clip_type}' is not supported."
-
-        tokens = tokenize(utils.escape_prompt(styled_prompt))
-        context_size = utils.calc_context_size(len(tokens))
-
-        prompt_analyzer = utils.PromptAnalyzer(embedder, styled_prompt)
+        prompt_analyzer = utils.PromptAnalyzer(engine, styled_prompt)
         self.prompt_analyzer = prompt_analyzer
         context_size = prompt_analyzer.context_size
+        if p.sd_model.is_sdxl:
+            context_size *= 2
 
         print(f"daam run with context_size={prompt_analyzer.context_size}, token_count={prompt_analyzer.token_count}")
         print(f"remade_tokens={prompt_analyzer.tokens}, multipliers={prompt_analyzer.multipliers}")
@@ -171,8 +145,8 @@ class Script(scripts.Script):
         with torch.no_grad():
             # cannot trace the same block from two tracers
             if trace_each_layers:
-                num_input = len(p.sd_model.model.diffusion_model.input_blocks)
-                num_output = len(p.sd_model.model.diffusion_model.output_blocks)
+                num_input = len(p.sd_model.forge_objects.unet.model.diffusion_model.input_blocks)
+                num_output = len(p.sd_model.forge_objects.unet.model.diffusion_model.output_blocks)
                 self.tracers = [trace(p.sd_model, p.height, p.width, context_size, layer_idx=i) for i in range(num_input + num_output + 1)]
                 self.attn_captions = [f"IN{i:02d}" for i in range(num_input)] + ["MID"] + [f"OUT{i:02d}" for i in range(num_output)]
             else:

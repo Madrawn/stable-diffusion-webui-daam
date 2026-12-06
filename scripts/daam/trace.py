@@ -10,9 +10,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from einops import rearrange, repeat
-from ldm.models.diffusion.ddpm import LatentDiffusion
-from ldm.modules.attention import CrossAttention, default, exists
-from ldm.modules.diffusionmodules.openaimodel import UNetModel
+from backend.diffusion_engine.base import ForgeDiffusionEngine
+from backend.nn.unet import CrossAttention, IntegratedUNet2DConditionModel, default, exists
 from torch import einsum
 
 from modules.devices import device
@@ -24,8 +23,8 @@ from .utils import PromptAnalyzer
 __all__ = ['DiffusionHeatMapHooker', 'HeatMap', 'MmDetectHeatMap', 'trace']
 
 
-class UNetForwardHooker(ObjectHooker[UNetModel]):
-    def __init__(self, module: UNetModel, heat_maps: defaultdict(defaultdict)):
+class UNetForwardHooker(ObjectHooker[IntegratedUNet2DConditionModel]):
+    def __init__(self, module: IntegratedUNet2DConditionModel, heat_maps: defaultdict(defaultdict)):
         super().__init__(module)
         self.all_heat_maps = []
         self.heat_maps = heat_maps
@@ -96,10 +95,11 @@ class MmDetectHeatMap:
 
 
 class DiffusionHeatMapHooker(AggregateHooker):
-    def __init__(self, model: LatentDiffusion, heigth : int, width : int, context_size : int = 77, weighted: bool = False, layer_idx: int = None, head_idx: int = None):
+    def __init__(self, model: ForgeDiffusionEngine, heigth : int, width : int, context_size : int = 77, weighted: bool = False, layer_idx: int = None, head_idx: int = None):
         heat_maps = defaultdict(lambda: defaultdict(list)) # batch index, factor, attention
-        modules = [UNetCrossAttentionHooker(x, heigth, width, heat_maps, context_size=context_size, weighted=weighted, head_idx=head_idx) for x in UNetCrossAttentionLocator().locate(model.model.diffusion_model, layer_idx)]
-        self.forward_hook = UNetForwardHooker(model.model.diffusion_model, heat_maps)
+        diffusion_model = model.forge_objects.unet.model.diffusion_model
+        modules = [UNetCrossAttentionHooker(x, heigth, width, heat_maps, context_size=context_size, weighted=weighted, head_idx=head_idx) for x in UNetCrossAttentionLocator().locate(diffusion_model, layer_idx)]
+        self.forward_hook = UNetForwardHooker(diffusion_model, heat_maps)
         modules.append(self.forward_hook)
 
         self.height = heigth
@@ -252,13 +252,7 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
 
         return (weights * maps).sum(1, keepdim=True).cpu()
 
-    def _forward(hk_self, self, x, context=None, mask=None, additional_tokens=None):
-
-        if additional_tokens is not None:
-            # get the number of masked tokens at the beginning of the output sequence
-            n_tokens_to_mask = additional_tokens.shape[1]
-            # add additional token
-            x = torch.cat([additional_tokens, x], dim=1)
+    def _forward(hk_self, self, x, context=None, value=None, mask=None, transformer_options={}):
 
         hk_self.calledCount += 1
         batch_size, sequence_length, _ = x.shape
@@ -267,13 +261,13 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
         q = self.to_q(x)
         context = default(context, x)
         k = self.to_k(context)
-        v = self.to_v(context)
+        v = self.to_v(value if value is not None else context)
 
         dim = q.shape[-1]
 
         q, k, v = map(lambda t: rearrange(t, 'b n (h d) -> (b h) n d', h=h), (q, k, v))
 
-        sim = einsum('b i d, b j d -> b i j', q, k) * self.scale
+        sim = einsum('b i d, b j d -> b i j', q, k) * self.dim_head ** -0.5
 
         if exists(mask):
             mask = rearrange(mask, 'b ... -> b (...)')
@@ -282,10 +276,6 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
             sim.masked_fill_(~mask, max_neg_value)
 
         out = hk_self._hooked_attention(self, q, k, v, batch_size, sequence_length, dim)
-
-        if additional_tokens is not None:
-            # remove additional token
-            out = out[:, n_tokens_to_mask:]
 
         return self.to_out(out)
 
@@ -353,7 +343,7 @@ class UNetCrossAttentionHooker(ObjectHooker[CrossAttention]):
             start_idx = batch_index * slice_size
             end_idx = (batch_index + 1) * slice_size
             attn_slice = (
-                    torch.einsum("b i d, b j d -> b i j", query[start_idx:end_idx], key[start_idx:end_idx]) * self.scale
+                    torch.einsum("b i d, b j d -> b i j", query[start_idx:end_idx], key[start_idx:end_idx]) * self.dim_head ** -0.5
             )
             factor = int(math.sqrt(factor_base // attn_slice.shape[1]))
             attn_slice = attn_slice.softmax(-1)
